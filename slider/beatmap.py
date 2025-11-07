@@ -942,27 +942,25 @@ class Slider(HitObject):
             Raised when essential member values are missing
             or are of incorrect type.
         """
-        return ",".join(
-            [
-                _pack_float("x", self.position.x),
-                _pack_float("y", self.position.y),
-                _pack_timedelta("time", self.time),
-                _pack_int("type", self._get_type_bits()),
-                _pack_int("hitSound", self.hitsound),
-                self.curve.pack(),
-                _pack_int("slides", self.repeat),
-                _pack_float("length", self.length),
-                "|".join(
-                    _pack_int("edgeSound", edge_sound)
-                    for edge_sound in self.edge_sounds
-                ),
-                "|".join(
-                    _pack_str("edgeSet", edge_addition)
-                    for edge_addition in self.edge_additions
-                ),
-                _pack_str("hitSample", self.addition),
-            ]
-        )
+        fields = [
+            _pack_float("x", self.position.x),
+            _pack_float("y", self.position.y),
+            _pack_timedelta("time", self.time),
+            _pack_int("type", self._get_type_bits()),
+            _pack_int("hitSound", self.hitsound),
+            self.curve.pack(),
+            _pack_int("slides", self.repeat),
+            _pack_float("length", self.length),
+        ]
+
+        if self.edge_sounds:
+            fields.append("|".join(_pack_int("edgeSound", edge_sound) for edge_sound in self.edge_sounds))
+        if self.edge_additions:
+            fields.append("|".join(_pack_str("edgeSet", edge_addition) for edge_addition in self.edge_additions))
+        if self.edge_sounds or self.edge_additions:
+            fields.append(_pack_str("hitSample", self.addition))
+
+        return ",".join(fields)
 
 
 class HoldNote(HitObject):
@@ -1778,7 +1776,11 @@ class Beatmap:
         slider_tick_rate,
         background,
         videos,
+        breaks,
         timing_points,
+        combo_colours,
+        slider_track_override,
+        slider_border,
         hit_objects,
     ):
         self.format_version = format_version
@@ -1814,7 +1816,11 @@ class Beatmap:
         self.slider_tick_rate = slider_tick_rate
         self.background = background
         self.videos = videos
+        self.breaks = breaks
         self.timing_points = timing_points
+        self.combo_colours = combo_colours
+        self.slider_track_override = slider_track_override
+        self.slider_border = slider_border
         self._hit_objects = hit_objects
         # cache hit object stacking at different ar and cs values
         self._hit_objects_with_stacking = {}
@@ -2599,7 +2605,11 @@ class Beatmap:
         
         background = None
         videos = []
-
+        breaks = []
+        combo_colours = []
+        slider_track_override = None
+        slider_border = None
+        
         if 'Events' in groups:
             for line in groups['Events']:
                 if line.startswith('0') and background is None:
@@ -2607,6 +2617,26 @@ class Beatmap:
                     background = line.split('\"')[1]
                 elif line.startswith('Video') or line.startswith('1'):
                     videos.append(line.split('\"')[1])
+                elif line.startswith('Break') or line.startswith('2'):
+                    parts = line.split(',')
+                    breaks.append((
+                        timedelta(milliseconds=int(parts[1])),
+                        timedelta(milliseconds=int(parts[2]))
+                    ))
+        
+        if 'Colours' in groups:
+            for line in groups['Colours']:
+                if line.startswith('Combo'):
+                    _, value = line.split(':', 1)
+                    rgb = tuple(int(x.strip()) for x in value.split(','))
+                    combo_colours.append(rgb)
+                elif line.startswith('SliderTrackOverride'):
+                    _, value = line.split(':', 1)
+                    print(f"value: {value}")
+                    slider_track_override = tuple(int(x.strip()) for x in value.split(','))
+                elif line.startswith('SliderBorder'):
+                    _, value = line.split(':', 1)
+                    slider_border = tuple(int(x.strip()) for x in value.split(','))
 
         return cls(
             format_version=format_version,
@@ -2700,7 +2730,11 @@ class Beatmap:
             slider_tick_rate=slider_tick_rate,
             background=background,
             videos=videos,
+            breaks=breaks,
             timing_points=timing_points,
+            combo_colours=combo_colours,
+            slider_track_override=slider_track_override,
+            slider_border=slider_border,
             hit_objects=list(
                 map(
                     partial(
@@ -2732,14 +2766,14 @@ class Beatmap:
         """
 
         def pack_field(
-            field, field_value, pack_func, default=no_default, skip_empty=False
+            field, field_value, pack_func, default=no_default, skip_empty=False, space_after_colon=False
         ):
             packed_field_str = pack_func(field, field_value, default=default)
             # if ``skip_empty`` is True, empty string will be
             # returned for empty fields
             if skip_empty and packed_field_str == "":
                 return ""
-            return field + ":" + packed_field_str + "\n"
+            return field + (": " if space_after_colon else ":") + packed_field_str + "\n"
 
         # we'll pin ourselves to file format v14 for packing for now. We'll
         # need to update this if we ever update the format in which we output
@@ -2749,29 +2783,31 @@ class Beatmap:
         # pack General section
         packed_str += "[General]\n"
         packed_str += pack_field(
-            "AudioFilename", self.audio_filename, _pack_str, no_default
+            "AudioFilename", self.audio_filename, _pack_str, no_default, space_after_colon=True
         )
         packed_str += pack_field(
             "AudioLeadIn",
             self.audio_lead_in,
             _pack_timedelta,
             timedelta(milliseconds=0),
+            space_after_colon=True
         )
         packed_str += pack_field(
             "PreviewTime",
             self.preview_time,
             _pack_timedelta,
             timedelta(milliseconds=-1),
+            space_after_colon=True
         )
-        packed_str += pack_field("Countdown", self.countdown, _pack_bool, False)
-        packed_str += pack_field("SampleSet", self.sample_set, _pack_str, "None")
-        packed_str += pack_field("StackLeniency", self.stack_leniency, _pack_float, 0)
-        packed_str += pack_field("Mode", self.mode, _pack_int_enum, GameMode.standard)
+        packed_str += pack_field("Countdown", self.countdown, _pack_bool, False, space_after_colon=True)
+        packed_str += pack_field("SampleSet", self.sample_set, _pack_str, "None", space_after_colon=True)
+        packed_str += pack_field("StackLeniency", self.stack_leniency, _pack_float, 0, space_after_colon=True)
+        packed_str += pack_field("Mode", self.mode, _pack_int_enum, GameMode.standard, space_after_colon=True)
         packed_str += pack_field(
-            "LetterboxInBreaks", self.letterbox_in_breaks, _pack_bool, False
+            "LetterboxInBreaks", self.letterbox_in_breaks, _pack_bool, False, space_after_colon=True
         )
         packed_str += pack_field(
-            "WidescreenStoryboard", self.widescreen_storyboard, _pack_bool, False
+            "WidescreenStoryboard", self.widescreen_storyboard, _pack_bool, False, space_after_colon=True
         )
         packed_str += "\n"
 
@@ -2785,13 +2821,14 @@ class Beatmap:
             partial(_pack_timedelta_list, sep=","),
             [],
             skip_empty=True,
+            space_after_colon=True
         )
         packed_str += pack_field(
-            "DistanceSpacing", self.distance_spacing, _pack_float, 1.0
+            "DistanceSpacing", self.distance_spacing, _pack_float, 1.0, space_after_colon=True
         )
-        packed_str += pack_field("BeatDivisor", self.beat_divisor, _pack_int, 4)
-        packed_str += pack_field("GridSize", self.grid_size, _pack_int, 4)
-        packed_str += pack_field("TimelineZoom", self.timeline_zoom, _pack_float, 1.0)
+        packed_str += pack_field("BeatDivisor", self.beat_divisor, _pack_int, 4, space_after_colon=True)
+        packed_str += pack_field("GridSize", self.grid_size, _pack_int, 4, space_after_colon=True)
+        packed_str += pack_field("TimelineZoom", self.timeline_zoom, _pack_float, 1.0, space_after_colon=True)
         packed_str += "\n"
 
         # pack Metadata section
@@ -2845,19 +2882,23 @@ class Beatmap:
 
         # pack Events section
         packed_str += "[Events]\n"
-        packed_str += '// Background and Video events\n'
+        packed_str += '//Background and Video events\n'
         if self.background is not None:
             packed_str += f'0,0,"{self.background}",0,0\n'
         for video in self.videos:
             packed_str += f'Video,0,"{video}"\n'
+        packed_str += "//Break Periods\n"
+        for start, end in self.breaks:
+            start_ms = int(start.total_seconds() * 1000)
+            end_ms = int(end.total_seconds() * 1000)
+            packed_str += f"2,{start_ms},{end_ms}\n"
         packed_str += (
-            '// Break Periods\n'
-            "// Storyboard Layer 0(Background)\n"
-            "// Storyboard Layer 1(Fail)\n"
-            "// Storyboard Layer 2(Pass)\n"
-            "// Storyboard Layer 3(Foreground)\n"
-            "// Storyboard Layer 4(Overlay)\n"
-            "// Storyboard Sound Samples\n"
+            "//Storyboard Layer 0 (Background)\n"
+            "//Storyboard Layer 1 (Fail)\n"
+            "//Storyboard Layer 2 (Pass)\n"
+            "//Storyboard Layer 3 (Foreground)\n"
+            "//Storyboard Layer 4 (Overlay)\n"
+            "//Storyboard Sound Samples\n"
         )
         packed_str += "\n"
 
@@ -2866,12 +2907,23 @@ class Beatmap:
         for timing_point in self.timing_points:
             # each timing point occupies a line
             packed_str += timing_point.pack() + "\n"
-        packed_str += "\n"
+        packed_str += "\n\n"
 
         # pack Colours section
-        # packed_str += '[Colours]\n'
-        # # TODO
-        # packed_str += '\n'
+        packed_str += '[Colours]\n'
+        for i, colour in enumerate(self.combo_colours, start=1):
+            r, g, b = colour
+            packed_str += f'Combo{i} : {r},{g},{b}\n'
+        
+        if self.slider_track_override is not None:
+            r, g, b = self.slider_track_override
+            packed_str += f'SliderTrackOverride : {r},{g},{b}\n'
+        
+        if self.slider_border is not None:
+            r, g, b = self.slider_border
+            packed_str += f'SliderBorder : {r},{g},{b}\n'
+        
+        packed_str += '\n'
 
         # pack HitObjects section
         packed_str += "[HitObjects]\n"
